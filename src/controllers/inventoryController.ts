@@ -8,20 +8,28 @@ import { AuthRequest } from "../middleware/auth";
 
 export const createInventory = async (req: AuthRequest, res: Response) => {
   try {
-    const { name, categoryId, siteData, unit, description } = req.body;
+    const { name, categoryId, siteData, price, unit, description } = req.body;
 
-    // Validate category exists
+    if (!name || !name.trim()) {
+      return res
+        .status(400)
+        .json({ success: false, error: "Name is required" });
+    }
+    if (!Array.isArray(siteData) || siteData.length === 0) {
+      return res
+        .status(400)
+        .json({ success: false, error: "siteData is required" });
+    }
+
     if (categoryId) {
       const category = await Category.findById(categoryId);
       if (!category) {
-        return res.status(404).json({
-          success: false,
-          error: "Category not found",
-        });
+        return res
+          .status(404)
+          .json({ success: false, error: "Category not found" });
       }
     }
 
-    // Validate all sites exist
     const siteIds = siteData.map((s: any) => s.siteId);
     const sites = await Site.find({ _id: { $in: siteIds } });
     if (sites.length !== siteIds.length) {
@@ -31,35 +39,34 @@ export const createInventory = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    // Build quantities, prices, minQuantities maps
-    const quantities = new Map();
-    const prices = new Map();
-    const minQuantities = new Map();
+    const quantities: Record<string, number> = {};
+    const minQuantities: Record<string, number> = {};
+    const defectives: Record<string, number> = {};
 
     siteData.forEach((s: any) => {
-      quantities.set(s.siteId, s.quantity || 0);
-      prices.set(s.siteId, s.price || 0);
-      minQuantities.set(s.siteId, s.minQuantity || 0);
+      const key = String(s.siteId);
+      quantities[key] = Number(s.quantity) || 0;
+      minQuantities[key] = Number(s.minQuantity) || 0;
+      defectives[key] = Number(s.defective) || 0;
     });
 
     const inventory = new Inventory({
-      name,
+      name: name.trim(),
       categoryId,
-      siteIds: siteIds,
+      siteIds,
       quantities,
-      prices,
       minQuantities,
+      defectives,
+      price: Number(price) || 0,
       unit: unit || "pcs",
       description: description || "",
     });
 
     await inventory.save();
 
-    // Populate references for response
     await inventory.populate("categoryId", "name");
     await inventory.populate("siteIds", "name");
 
-    // Format response
     const formattedInventory = formatInventoryResponse(inventory);
 
     res.status(201).json({
@@ -86,14 +93,8 @@ export const getInventory = async (req: Request, res: Response) => {
 
     const filter: any = {};
     if (categoryId) filter.categoryId = categoryId;
-    if (search) {
-      filter.name = { $regex: search, $options: "i" };
-    }
-
-    // If siteId filter is provided, find items that include this site
-    if (siteId) {
-      filter.siteIds = { $in: [siteId] };
-    }
+    if (search) filter.name = { $regex: search, $options: "i" };
+    if (siteId) filter.siteIds = { $in: [siteId] };
 
     const [inventory, total] = await Promise.all([
       Inventory.find(filter)
@@ -105,12 +106,11 @@ export const getInventory = async (req: Request, res: Response) => {
       Inventory.countDocuments(filter),
     ]);
 
-    // Format response with site-specific data
     const formattedInventory = inventory.map((item) =>
       formatInventoryResponse(item),
     );
 
-    const response = {
+    res.json({
       success: true,
       inventory: formattedInventory,
       pagination: {
@@ -119,9 +119,7 @@ export const getInventory = async (req: Request, res: Response) => {
         total,
         totalPages: Math.ceil(total / limit),
       },
-    };
-
-    res.json(response);
+    });
   } catch (error) {
     console.error("Error fetching inventory:", error);
     res.status(500).json({
@@ -144,11 +142,9 @@ export const getInventoryById = async (req: Request, res: Response) => {
       });
     }
 
-    const formattedInventory = formatInventoryResponse(inventory);
-
     res.json({
       success: true,
-      inventory: formattedInventory,
+      inventory: formatInventoryResponse(inventory),
     });
   } catch (error) {
     console.error("Error fetching inventory:", error);
@@ -161,7 +157,7 @@ export const getInventoryById = async (req: Request, res: Response) => {
 
 export const updateInventory = async (req: AuthRequest, res: Response) => {
   try {
-    const { name, categoryId, siteData, unit, description } = req.body;
+    const { name, categoryId, siteData, price, unit, description } = req.body;
     const inventory = await Inventory.findById(req.params.id);
 
     if (!inventory) {
@@ -171,7 +167,6 @@ export const updateInventory = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    // Validate category exists if updating
     if (categoryId && categoryId !== inventory.categoryId?.toString()) {
       const category = await Category.findById(categoryId);
       if (!category) {
@@ -183,9 +178,7 @@ export const updateInventory = async (req: AuthRequest, res: Response) => {
       inventory.categoryId = categoryId;
     }
 
-    // Update site data if provided
     if (siteData && Array.isArray(siteData) && siteData.length > 0) {
-      // Validate all sites exist
       const siteIds = siteData.map((s: any) => s.siteId);
       const sites = await Site.find({ _id: { $in: siteIds } });
       if (sites.length !== siteIds.length) {
@@ -195,25 +188,29 @@ export const updateInventory = async (req: AuthRequest, res: Response) => {
         });
       }
 
-      // Update quantities, prices, minQuantities maps
-      const quantities = new Map();
-      const prices = new Map();
-      const minQuantities = new Map();
+      const quantities: Record<string, number> = {};
+      const minQuantities: Record<string, number> = {};
+      const defectives: Record<string, number> = {};
 
       siteData.forEach((s: any) => {
-        quantities.set(s.siteId, s.quantity || 0);
-        prices.set(s.siteId, s.price || 0);
-        minQuantities.set(s.siteId, s.minQuantity || 0);
+        const key = String(s.siteId);
+        quantities[key] = Number(s.quantity) || 0;
+        minQuantities[key] = Number(s.minQuantity) || 0;
+        defectives[key] = Number(s.defective) || 0;
       });
 
       inventory.siteIds = siteIds;
-      inventory.quantities = quantities;
-      inventory.prices = prices;
-      inventory.minQuantities = minQuantities;
+      inventory.quantities = quantities as any;
+      inventory.minQuantities = minQuantities as any;
+      inventory.defectives = defectives as any;
+
+      inventory.markModified("quantities");
+      inventory.markModified("minQuantities");
+      inventory.markModified("defectives");
     }
 
-    // Update other fields
-    if (name) inventory.name = name;
+    if (name) inventory.name = name.trim();
+    if (price !== undefined) inventory.price = Number(price) || 0;
     if (unit) inventory.unit = unit;
     if (description !== undefined) inventory.description = description;
 
@@ -221,15 +218,12 @@ export const updateInventory = async (req: AuthRequest, res: Response) => {
 
     await inventory.save();
 
-    // Populate references for response
     await inventory.populate("categoryId", "name");
     await inventory.populate("siteIds", "name");
 
-    const formattedInventory = formatInventoryResponse(inventory);
-
     res.json({
       success: true,
-      inventory: formattedInventory,
+      inventory: formatInventoryResponse(inventory),
     });
   } catch (error) {
     console.error("Error updating inventory:", error);
@@ -277,7 +271,6 @@ export const deductInventory = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    // Check if site exists in this inventory
     const siteObjectId = new mongoose.Types.ObjectId(siteId);
     const siteExists = inventory.siteIds.some((id) => id.equals(siteObjectId));
 
@@ -288,29 +281,95 @@ export const deductInventory = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    const currentQuantity = inventory.quantities.get(siteId) || 0;
-    if (currentQuantity < quantity) {
+    const key = String(siteId);
+    const currentQuantity = inventory.quantities.get(key) || 0;
+    const currentDefective = inventory.defectives.get(key) || 0;
+    const usableQuantity = Math.max(0, currentQuantity - currentDefective);
+    const deductQty = Number(quantity);
+
+    if (!deductQty || deductQty <= 0) {
       return res.status(400).json({
         success: false,
-        error: "Insufficient quantity for this site",
+        error: "Quantity must be a positive number",
       });
     }
 
-    // Deduct from specific site
-    inventory.quantities.set(siteId, currentQuantity - quantity);
+    if (usableQuantity < deductQty) {
+      return res.status(400).json({
+        success: false,
+        error: `Insufficient usable quantity. Available: ${usableQuantity} (Total: ${currentQuantity}, Defective: ${currentDefective})`,
+      });
+    }
+
+    inventory.quantities.set(key, currentQuantity - deductQty);
+    inventory.markModified("quantities");
     inventory.lastUpdated = new Date();
     await inventory.save();
 
     res.json({
       success: true,
       message: "Inventory deducted successfully",
-      remainingQuantity: inventory.quantities.get(siteId),
+      remainingQuantity: inventory.quantities.get(key),
     });
   } catch (error) {
     console.error("Error deducting inventory:", error);
     res.status(500).json({
       success: false,
       error: "Error deducting inventory",
+    });
+  }
+};
+
+export const addInventory = async (req: AuthRequest, res: Response) => {
+  try {
+    const { siteId, quantity } = req.body;
+    const inventory = await Inventory.findById(req.params.id);
+
+    if (!inventory) {
+      return res.status(404).json({
+        success: false,
+        error: "Inventory item not found",
+      });
+    }
+
+    const addQuantity = Number(quantity);
+    if (!addQuantity || addQuantity <= 0) {
+      return res.status(400).json({
+        success: false,
+        error: "Quantity must be a positive number",
+      });
+    }
+
+    const siteObjectId = new mongoose.Types.ObjectId(siteId);
+    const siteExists = inventory.siteIds.some((id) => id.equals(siteObjectId));
+
+    if (!siteExists) {
+      return res.status(404).json({
+        success: false,
+        error: "Site not found for this inventory item",
+      });
+    }
+
+    const key = String(siteId);
+    const currentQuantity = inventory.quantities.get(key) || 0;
+    const newQuantity = currentQuantity + addQuantity;
+
+    inventory.quantities.set(key, newQuantity);
+    inventory.markModified("quantities");
+    inventory.lastUpdated = new Date();
+    await inventory.save();
+
+    res.json({
+      success: true,
+      message: "Inventory added successfully",
+      newQuantity,
+      addedQuantity: addQuantity,
+    });
+  } catch (error) {
+    console.error("Error adding inventory:", error);
+    res.status(500).json({
+      success: false,
+      error: "Error adding inventory",
     });
   }
 };
@@ -327,7 +386,6 @@ export const moveInventory = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    // Validate fromSiteId and toSiteId are different
     if (fromSiteId === toSiteId) {
       return res.status(400).json({
         success: false,
@@ -335,7 +393,6 @@ export const moveInventory = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    // Validate quantity is a positive number
     const moveQuantity = Number(quantity);
     if (!moveQuantity || moveQuantity <= 0) {
       return res.status(400).json({
@@ -344,12 +401,10 @@ export const moveInventory = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    // Check if source site exists in this inventory
     const fromSiteObjectId = new mongoose.Types.ObjectId(fromSiteId);
     const fromSiteExists = inventory.siteIds.some((id) =>
       id.equals(fromSiteObjectId),
     );
-
     if (!fromSiteExists) {
       return res.status(404).json({
         success: false,
@@ -357,12 +412,10 @@ export const moveInventory = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    // Check if destination site exists in this inventory
     const toSiteObjectId = new mongoose.Types.ObjectId(toSiteId);
     const toSiteExists = inventory.siteIds.some((id) =>
       id.equals(toSiteObjectId),
     );
-
     if (!toSiteExists) {
       return res.status(404).json({
         success: false,
@@ -370,36 +423,38 @@ export const moveInventory = async (req: AuthRequest, res: Response) => {
       });
     }
 
-    // Check if source site has sufficient quantity
-    const fromQuantity = inventory.quantities.get(fromSiteId) || 0;
-    if (fromQuantity < moveQuantity) {
+    const fromKey = String(fromSiteId);
+    const toKey = String(toSiteId);
+
+    const fromQuantity = inventory.quantities.get(fromKey) || 0;
+    const fromDefective = inventory.defectives.get(fromKey) || 0;
+    const fromUsable = Math.max(0, fromQuantity - fromDefective);
+
+    if (fromUsable < moveQuantity) {
       return res.status(400).json({
         success: false,
-        error: `Insufficient quantity at source site. Available: ${fromQuantity}`,
+        error: `Insufficient usable quantity at source site. Available: ${fromUsable} (Total: ${fromQuantity}, Defective: ${fromDefective})`,
       });
     }
 
-    // Perform the move
-    const toQuantity = inventory.quantities.get(toSiteId) || 0;
+    const toQuantity = inventory.quantities.get(toKey) || 0;
 
-    inventory.quantities.set(fromSiteId, fromQuantity - moveQuantity);
-    inventory.quantities.set(toSiteId, toQuantity + moveQuantity);
+    inventory.quantities.set(fromKey, fromQuantity - moveQuantity);
+    inventory.quantities.set(toKey, toQuantity + moveQuantity);
+    inventory.markModified("quantities");
     inventory.lastUpdated = new Date();
 
     await inventory.save();
 
-    // Populate references for response
     await inventory.populate("categoryId", "name");
     await inventory.populate("siteIds", "name");
-
-    const formattedInventory = formatInventoryResponse(inventory);
 
     res.json({
       success: true,
       message: "Inventory moved successfully",
-      inventory: formattedInventory,
-      fromSiteRemaining: inventory.quantities.get(fromSiteId),
-      toSiteNewQuantity: inventory.quantities.get(toSiteId),
+      inventory: formatInventoryResponse(inventory),
+      fromSiteRemaining: inventory.quantities.get(fromKey),
+      toSiteNewQuantity: inventory.quantities.get(toKey),
     });
   } catch (error) {
     console.error("Error moving inventory:", error);
@@ -410,24 +465,244 @@ export const moveInventory = async (req: AuthRequest, res: Response) => {
   }
 };
 
-// Helper function to format inventory response
+export const markDefective = async (req: AuthRequest, res: Response) => {
+  try {
+    const { siteId, quantity } = req.body;
+    const inventory = await Inventory.findById(req.params.id);
+
+    if (!inventory) {
+      return res.status(404).json({
+        success: false,
+        error: "Inventory item not found",
+      });
+    }
+
+    const defectiveQuantity = Number(quantity);
+    if (!defectiveQuantity || defectiveQuantity <= 0) {
+      return res.status(400).json({
+        success: false,
+        error: "Quantity must be a positive number",
+      });
+    }
+
+    const siteObjectId = new mongoose.Types.ObjectId(siteId);
+    const siteExists = inventory.siteIds.some((id) => id.equals(siteObjectId));
+    if (!siteExists) {
+      return res.status(404).json({
+        success: false,
+        error: "Site not found for this inventory item",
+      });
+    }
+
+    const key = String(siteId);
+    const currentQuantity = inventory.quantities.get(key) || 0;
+    const currentDefective = inventory.defectives.get(key) || 0;
+    const currentUsable = Math.max(0, currentQuantity - currentDefective);
+
+    if (currentUsable < defectiveQuantity) {
+      return res.status(400).json({
+        success: false,
+        error: `Insufficient usable quantity. Available: ${currentUsable} (Total: ${currentQuantity}, Already Defective: ${currentDefective})`,
+      });
+    }
+
+    const newDefective = currentDefective + defectiveQuantity;
+    inventory.defectives.set(key, newDefective);
+    inventory.markModified("defectives");
+    inventory.lastUpdated = new Date();
+    await inventory.save();
+
+    res.json({
+      success: true,
+      message: "Items marked as defective successfully",
+      defectiveQuantity: newDefective,
+      remainingUsable: Math.max(0, currentQuantity - newDefective),
+    });
+  } catch (error) {
+    console.error("Error marking items as defective:", error);
+    res.status(500).json({
+      success: false,
+      error: "Error marking items as defective",
+    });
+  }
+};
+
+export const removeDefective = async (req: AuthRequest, res: Response) => {
+  try {
+    const { siteId, quantity } = req.body;
+    const inventory = await Inventory.findById(req.params.id);
+
+    if (!inventory) {
+      return res.status(404).json({
+        success: false,
+        error: "Inventory item not found",
+      });
+    }
+
+    const restoreQuantity = Number(quantity);
+    if (!restoreQuantity || restoreQuantity <= 0) {
+      return res.status(400).json({
+        success: false,
+        error: "Quantity must be a positive number",
+      });
+    }
+
+    const siteObjectId = new mongoose.Types.ObjectId(siteId);
+    const siteExists = inventory.siteIds.some((id) => id.equals(siteObjectId));
+    if (!siteExists) {
+      return res.status(404).json({
+        success: false,
+        error: "Site not found for this inventory item",
+      });
+    }
+
+    const key = String(siteId);
+    const currentQuantity = inventory.quantities.get(key) || 0;
+    const currentDefective = inventory.defectives.get(key) || 0;
+
+    if (currentDefective < restoreQuantity) {
+      return res.status(400).json({
+        success: false,
+        error: `Cannot restore more than defective count. Defective: ${currentDefective}`,
+      });
+    }
+
+    const newDefective = currentDefective - restoreQuantity;
+    inventory.defectives.set(key, newDefective);
+    inventory.markModified("defectives");
+    inventory.lastUpdated = new Date();
+    await inventory.save();
+
+    res.json({
+      success: true,
+      message: "Items restored from defective successfully",
+      defectiveQuantity: newDefective,
+      usableQuantity: Math.max(0, currentQuantity - newDefective),
+    });
+  } catch (error) {
+    console.error("Error restoring defective items:", error);
+    res.status(500).json({
+      success: false,
+      error: "Error restoring defective items",
+    });
+  }
+};
+
+export const disposeDefective = async (req: AuthRequest, res: Response) => {
+  try {
+    const { siteId, quantity } = req.body;
+    const inventory = await Inventory.findById(req.params.id);
+
+    if (!inventory) {
+      return res.status(404).json({
+        success: false,
+        error: "Inventory item not found",
+      });
+    }
+
+    const disposeQuantity = Number(quantity);
+    if (!disposeQuantity || disposeQuantity <= 0) {
+      return res.status(400).json({
+        success: false,
+        error: "Quantity must be a positive number",
+      });
+    }
+
+    const siteObjectId = new mongoose.Types.ObjectId(siteId);
+    const siteExists = inventory.siteIds.some((id) => id.equals(siteObjectId));
+    if (!siteExists) {
+      return res.status(404).json({
+        success: false,
+        error: "Site not found for this inventory item",
+      });
+    }
+
+    const key = String(siteId);
+    const currentQuantity = inventory.quantities.get(key) || 0;
+    const currentDefective = inventory.defectives.get(key) || 0;
+
+    if (currentDefective < disposeQuantity) {
+      return res.status(400).json({
+        success: false,
+        error: `Cannot dispose more than defective count. Defective: ${currentDefective}`,
+      });
+    }
+
+    const newQuantity = currentQuantity - disposeQuantity;
+    const newDefective = currentDefective - disposeQuantity;
+
+    inventory.quantities.set(key, newQuantity);
+    inventory.defectives.set(key, newDefective);
+    inventory.markModified("quantities");
+    inventory.markModified("defectives");
+    inventory.lastUpdated = new Date();
+    await inventory.save();
+
+    res.json({
+      success: true,
+      message: "Defective items disposed successfully",
+      remainingQuantity: newQuantity,
+      remainingDefective: newDefective,
+    });
+  } catch (error) {
+    console.error("Error disposing defective items:", error);
+    res.status(500).json({
+      success: false,
+      error: "Error disposing defective items",
+    });
+  }
+};
+
+// Helper: safely read a value from a Map or plain object
+function readMapValue(mapLike: any, key: string): number {
+  if (!mapLike) return 0;
+  if (typeof mapLike.get === "function") {
+    return mapLike.get(key) || 0;
+  }
+  return Number(mapLike[key]) || 0;
+}
+
 const formatInventoryResponse = (inventory: any) => {
+  const itemPrice = Number(inventory.price) || 0;
+
   const sitesData = inventory.siteIds.map((site: any) => {
     const siteId = site._id || site;
+    const key = siteId.toString();
+
+    const quantity = readMapValue(inventory.quantities, key);
+    const minQuantity = readMapValue(inventory.minQuantities, key);
+    const defective = readMapValue(inventory.defectives, key);
+    const usableQuantity = Math.max(0, quantity - defective);
+
     return {
-      siteId: siteId,
+      siteId: key,
       siteName: site.name || "Unknown",
-      quantity: inventory.quantities.get(siteId.toString()) || 0,
-      price: inventory.prices.get(siteId.toString()) || 0,
-      minQuantity: inventory.minQuantities.get(siteId.toString()) || 0,
-      totalValue:
-        (inventory.quantities.get(siteId.toString()) || 0) *
-        (inventory.prices.get(siteId.toString()) || 0),
+      quantity,
+      usableQuantity,
+      defective,
+      minQuantity,
+      price: itemPrice,
+      totalValue: usableQuantity * itemPrice,
     };
   });
 
   const totalValue = sitesData.reduce(
     (sum: number, s: any) => sum + s.totalValue,
+    0,
+  );
+
+  const totalQuantity = sitesData.reduce(
+    (sum: number, s: any) => sum + s.quantity,
+    0,
+  );
+
+  const totalUsable = sitesData.reduce(
+    (sum: number, s: any) => sum + s.usableQuantity,
+    0,
+  );
+
+  const totalDefective = sitesData.reduce(
+    (sum: number, s: any) => sum + s.defective,
     0,
   );
 
@@ -437,8 +712,12 @@ const formatInventoryResponse = (inventory: any) => {
     categoryId: inventory.categoryId,
     sitesData,
     siteIds: inventory.siteIds,
+    price: itemPrice,
     unit: inventory.unit,
     description: inventory.description,
+    totalQuantity,
+    totalUsable,
+    totalDefective,
     totalValue,
     lastUpdated: inventory.lastUpdated,
     createdAt: inventory.createdAt,

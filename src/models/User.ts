@@ -1,15 +1,35 @@
 import mongoose, { Schema, Document } from "mongoose";
 import bcrypt from "bcryptjs";
 
+export interface ICredential {
+  credentialID: string;
+  publicKey: string; // base64url
+  counter: number;
+  transports?: string[];
+  createdAt: Date;
+}
+
 export interface IUser extends Document {
   username: string;
   email: string;
   password: string;
   role: "user" | "admin";
+  credentials: ICredential[];
   createdAt: Date;
   updatedAt: Date;
   comparePassword(candidatePassword: string): Promise<boolean>;
 }
+
+const CredentialSchema = new Schema<ICredential>(
+  {
+    credentialID: { type: String, required: true },
+    publicKey: { type: String, required: true },
+    counter: { type: Number, default: 0 },
+    transports: { type: [String], default: [] },
+    createdAt: { type: Date, default: Date.now },
+  },
+  { _id: false },
+);
 
 const UserSchema = new Schema<IUser>(
   {
@@ -37,16 +57,16 @@ const UserSchema = new Schema<IUser>(
       enum: ["user", "admin"],
       default: "user",
     },
+    credentials: {
+      type: [CredentialSchema],
+      default: [],
+    },
   },
-  {
-    timestamps: true,
-  },
+  { timestamps: true },
 );
 
-// ✅ Hashes password ONLY when it's new or modified — exactly once
 UserSchema.pre("save", async function (next) {
   if (!this.isModified("password")) return next();
-
   try {
     const salt = await bcrypt.genSalt(10);
     this.password = await bcrypt.hash(this.password, salt);
@@ -70,6 +90,7 @@ UserSchema.methods.comparePassword = async function (
 UserSchema.set("toJSON", {
   transform: function (_doc, ret) {
     delete ret.password;
+    delete ret.credentials; // never leak biometric data
     return ret;
   },
 });

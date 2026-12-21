@@ -4,14 +4,15 @@ import mongoose, { Schema, Document } from "mongoose";
 export interface IInventory extends Document {
   name: string;
   categoryId: mongoose.Types.ObjectId;
-  siteIds: mongoose.Types.ObjectId[]; // Changed from single siteId to array
+  siteIds: mongoose.Types.ObjectId[];
   quantities: Map<string, number>; // siteId -> quantity
-  prices: Map<string, number>; // siteId -> price
   minQuantities: Map<string, number>; // siteId -> minQuantity
+  defectives: Map<string, number>; // siteId -> defective quantity
+  price: number; // single price per item
   unit: string;
   description?: string;
   lastUpdated: Date;
-  totalValue: number; // Computed field
+  totalValue: number;
 }
 
 const InventorySchema = new Schema<IInventory>(
@@ -28,16 +29,17 @@ const InventorySchema = new Schema<IInventory>(
       of: Number,
       default: new Map(),
     },
-    prices: {
-      type: Map,
-      of: Number,
-      default: new Map(),
-    },
     minQuantities: {
       type: Map,
       of: Number,
       default: new Map(),
     },
+    defectives: {
+      type: Map,
+      of: Number,
+      default: new Map(),
+    },
+    price: { type: Number, required: true, default: 0 },
     unit: { type: String, required: true, default: "pcs" },
     description: { type: String },
     lastUpdated: { type: Date, default: Date.now },
@@ -46,7 +48,6 @@ const InventorySchema = new Schema<IInventory>(
   { timestamps: true },
 );
 
-// Performance indexes for ultra-fast queries
 InventorySchema.index({ siteIds: 1 });
 InventorySchema.index({ name: 1 });
 InventorySchema.index({ categoryId: 1 });
@@ -54,14 +55,15 @@ InventorySchema.index({ siteIds: 1, name: 1 });
 InventorySchema.index({ siteIds: 1, categoryId: 1 });
 InventorySchema.index({ lastUpdated: -1 });
 
-// Calculate total value before saving
+// Compute total value from usable quantity * price
 InventorySchema.pre("save", function (next) {
-  let total = 0;
+  let totalUsable = 0;
   for (const [siteId, quantity] of this.quantities) {
-    const price = this.prices.get(siteId) || 0;
-    total += quantity * price;
+    const defective = this.defectives.get(siteId) || 0;
+    const usable = Math.max(0, quantity - defective);
+    totalUsable += usable;
   }
-  this.totalValue = total;
+  this.totalValue = totalUsable * (this.price || 0);
   next();
 });
 

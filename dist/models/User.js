@@ -38,6 +38,13 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 const mongoose_1 = __importStar(require("mongoose"));
 const bcryptjs_1 = __importDefault(require("bcryptjs"));
+const CredentialSchema = new mongoose_1.Schema({
+    credentialID: { type: String, required: true },
+    publicKey: { type: String, required: true },
+    counter: { type: Number, default: 0 },
+    transports: { type: [String], default: [] },
+    createdAt: { type: Date, default: Date.now },
+}, { _id: false });
 const UserSchema = new mongoose_1.Schema({
     username: {
         type: String,
@@ -63,10 +70,11 @@ const UserSchema = new mongoose_1.Schema({
         enum: ["user", "admin"],
         default: "user",
     },
-}, {
-    timestamps: true,
-});
-// ✅ Hashes password ONLY when it's new or modified — exactly once
+    credentials: {
+        type: [CredentialSchema],
+        default: [],
+    },
+}, { timestamps: true });
 UserSchema.pre("save", async function (next) {
     if (!this.isModified("password"))
         return next();
@@ -91,6 +99,7 @@ UserSchema.methods.comparePassword = async function (candidatePassword) {
 UserSchema.set("toJSON", {
     transform: function (_doc, ret) {
         delete ret.password;
+        delete ret.credentials; // never leak biometric data
         return ret;
     },
 });

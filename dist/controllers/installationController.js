@@ -24,6 +24,7 @@ const getNumericValue = (container, key, defaultValue = 0) => {
     return defaultValue;
 };
 // Helper: deduct quantity for a list of items at a site - OPTIMIZED with bulk operations
+// Only deducts from usable quantity (total - defective)
 const deductItemsFromInventory = async (items, siteId) => {
     const siteIdStr = siteId.toString();
     const siteObjectId = new mongoose_1.default.Types.ObjectId(siteId);
@@ -45,8 +46,10 @@ const deductItemsFromInventory = async (items, siteId) => {
             throw new Error(`Inventory "${inventory.name}" is not available at the selected site`);
         }
         const currentQuantity = getNumericValue(inventory.quantities, siteIdStr, 0);
-        if (currentQuantity < item.quantity) {
-            throw new Error(`Insufficient quantity for "${inventory.name}". Available: ${currentQuantity}, requested: ${item.quantity}`);
+        const defective = getNumericValue(inventory.defectives, siteIdStr, 0);
+        const usableQuantity = Math.max(0, currentQuantity - defective);
+        if (usableQuantity < item.quantity) {
+            throw new Error(`Insufficient usable quantity for "${inventory.name}". Available: ${usableQuantity} (Total: ${currentQuantity}, Defective: ${defective}), requested: ${item.quantity}`);
         }
         // Prepare bulk update
         bulkOps.push({
@@ -387,6 +390,8 @@ const getSiteInventoryDetails = async (req, res) => {
         const quantity = getNumericValue(inventory.quantities, siteIdStr, 0);
         const price = getNumericValue(inventory.prices, siteIdStr, 0);
         const minQuantity = getNumericValue(inventory.minQuantities, siteIdStr, 0);
+        const defective = getNumericValue(inventory.defectives, siteIdStr, 0);
+        const usableQuantity = Math.max(0, quantity - defective);
         res.set("Cache-Control", "private, max-age=60");
         res.json({
             success: true,
@@ -395,10 +400,12 @@ const getSiteInventoryDetails = async (req, res) => {
                 name: inventory.name,
                 siteId,
                 quantity,
+                usableQuantity,
+                defective,
                 price,
                 minQuantity,
                 unit: inventory.unit,
-                totalValue: quantity * price,
+                totalValue: usableQuantity * price,
             },
         });
     }
@@ -425,7 +432,7 @@ const getInventoryBySite = async (req, res) => {
         }
         const [inventory, total] = await Promise.all([
             Inventory_1.default.find(filter)
-                .select("name categoryId unit description quantities prices minQuantities lastUpdated")
+                .select("name categoryId unit description quantities prices minQuantities defectives lastUpdated")
                 .populate("categoryId", "name")
                 .sort({ name: 1 })
                 .skip(skip)
@@ -438,6 +445,8 @@ const getInventoryBySite = async (req, res) => {
             const quantity = getNumericValue(item.quantities, siteIdStr, 0);
             const price = getNumericValue(item.prices, siteIdStr, 0);
             const minQuantity = getNumericValue(item.minQuantities, siteIdStr, 0);
+            const defective = getNumericValue(item.defectives, siteIdStr, 0);
+            const usableQuantity = Math.max(0, quantity - defective);
             return {
                 _id: item._id,
                 name: item.name,
@@ -445,9 +454,11 @@ const getInventoryBySite = async (req, res) => {
                 unit: item.unit,
                 description: item.description,
                 siteQuantity: quantity,
+                siteUsableQuantity: usableQuantity,
+                siteDefective: defective,
                 sitePrice: price,
                 siteMinQuantity: minQuantity,
-                siteTotalValue: quantity * price,
+                siteTotalValue: usableQuantity * price,
                 lastUpdated: item.lastUpdated,
             };
         });
@@ -485,21 +496,34 @@ const getInventoryValueBySite = async (req, res) => {
                     name: 1,
                     quantity: { $ifNull: [`$quantities.${siteIdStr}`, 0] },
                     price: { $ifNull: [`$prices.${siteIdStr}`, 0] },
+                    defective: { $ifNull: [`$defectives.${siteIdStr}`, 0] },
                 },
             },
             {
                 $addFields: {
-                    value: { $multiply: ["$quantity", "$price"] },
+                    usableQuantity: {
+                        $max: [0, { $subtract: ["$quantity", "$defective"] }],
+                    },
+                },
+            },
+            {
+                $addFields: {
+                    value: { $multiply: ["$usableQuantity", "$price"] },
                 },
             },
             {
                 $group: {
                     _id: null,
                     totalValue: { $sum: "$value" },
+                    totalQuantity: { $sum: "$quantity" },
+                    totalUsable: { $sum: "$usableQuantity" },
+                    totalDefective: { $sum: "$defective" },
                     items: {
                         $push: {
                             name: "$name",
                             quantity: "$quantity",
+                            usableQuantity: "$usableQuantity",
+                            defective: "$defective",
                             price: "$price",
                             value: "$value",
                         },
@@ -508,12 +532,22 @@ const getInventoryValueBySite = async (req, res) => {
                 },
             },
         ]);
-        const data = result[0] || { totalValue: 0, items: [], itemCount: 0 };
+        const data = result[0] || {
+            totalValue: 0,
+            totalQuantity: 0,
+            totalUsable: 0,
+            totalDefective: 0,
+            items: [],
+            itemCount: 0,
+        };
         res.set("Cache-Control", "private, max-age=60");
         res.json({
             success: true,
             siteId,
             totalValue: data.totalValue,
+            totalQuantity: data.totalQuantity,
+            totalUsable: data.totalUsable,
+            totalDefective: data.totalDefective,
             items: data.items,
             itemCount: data.itemCount,
         });
